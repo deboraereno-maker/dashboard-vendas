@@ -12,8 +12,8 @@ import {
 import {
   Message,
   MessageContent,
-  MessageResponse,
 } from "@/components/ai-elements/message";
+import { AgentMessage } from "@/components/ai-elements/agent-message";
 import {
   PromptInput,
   PromptInputTextarea,
@@ -31,16 +31,21 @@ import {
   titleFromMessages,
   type Thread,
 } from "@/lib/chat-storage";
+import { loadSalesDataset } from "@/lib/sales-storage";
+import { defaultFilters } from "@/lib/sales-dashboard";
+import { buildAgentContext } from "@/lib/agent-context";
 
 export const Route = createFileRoute("/chat/$threadId")({
   component: ChatThreadPage,
 });
 
 const SUGGESTIONS = [
-  "Qual produto teve maior crescimento este ano?",
-  "Resuma a receita por canal no último trimestre",
-  "Quais clientes representam 50% da receita?",
-  "Compare ticket médio entre segmentos",
+  "Qual a receita total e o ticket médio no período?",
+  "Mostre a evolução mensal da receita em gráfico",
+  "Quais são os top 5 produtos por receita?",
+  "Como está a distribuição de clientes Ouro, Prata e Bronze?",
+  "Quais regiões têm melhor desempenho de vendas?",
+  "Exportar o ranking dos top vendedores em CSV",
 ];
 
 function ChatThreadPage() {
@@ -48,7 +53,20 @@ function ChatThreadPage() {
   const navigate = useNavigate();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const [agentContext, setAgentContext] = useState<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Load dataset context once on mount
+  useEffect(() => {
+    loadSalesDataset()
+      .then((dataset) => {
+        if (dataset) {
+          const filters = defaultFilters(dataset);
+          setAgentContext(buildAgentContext(dataset, filters));
+        }
+      })
+      .catch(() => { /* no dataset loaded yet */ });
+  }, []);
 
   useEffect(() => {
     const loaded = loadThreads();
@@ -72,7 +90,16 @@ function ChatThreadPage() {
     [threads, threadId],
   );
 
-  const transport = useMemo(() => new DefaultChatTransport({ api: "/api/chat" }), []);
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        api: "/api/chat",
+        prepareSendBody(body) {
+          return { ...body, context: agentContext };
+        },
+      }),
+    [agentContext],
+  );
 
   const { messages, sendMessage, status, setMessages } = useChat({
     id: threadId,
@@ -81,14 +108,12 @@ function ChatThreadPage() {
     onError: (e) => console.error(e),
   });
 
-  // Reset messages when thread changes
   useEffect(() => {
     if (!hydrated) return;
     setMessages(activeThread?.messages ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId, hydrated]);
 
-  // Persist messages
   useEffect(() => {
     if (!hydrated) return;
     if (status === "submitted" || status === "streaming") return;
@@ -109,7 +134,6 @@ function ChatThreadPage() {
     });
   }, [messages, status, threadId, hydrated]);
 
-  // Focus textarea
   useEffect(() => {
     textareaRef.current?.focus();
   }, [threadId, status]);
@@ -196,45 +220,55 @@ function ChatThreadPage() {
           <ConversationContent className="max-w-3xl mx-auto w-full px-4 py-6">
             {messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center text-center py-16 gap-4">
-                <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
+                <div className="h-14 w-14 rounded-2xl bg-[#f4725c]/10 text-[#f4725c] flex items-center justify-center">
                   <Bot className="h-7 w-7" />
                 </div>
                 <div>
-                  <h2 className="text-xl font-semibold">Assistente Financeiro</h2>
+                  <h2 className="text-xl font-semibold">Assistente de Vendas</h2>
                   <p className="text-sm text-muted-foreground mt-1 max-w-md">
-                    Pergunte sobre vendas, clientes, canais e produtos. Os dados ainda são fictícios — seu time conectará as bases reais.
+                    {agentContext
+                      ? "Base de dados carregada. Pergunte sobre receita, produtos, regiões, vendedores ou clientes."
+                      : "Nenhuma base carregada ainda. Acesse o Dashboard e importe a planilha Excel para habilitar as análises."}
                   </p>
                 </div>
-                <div className="grid sm:grid-cols-2 gap-2 w-full max-w-xl mt-4">
-                  {SUGGESTIONS.map((s) => (
-                    <button
-                      key={s}
-                      onClick={() => sendMessage({ text: s })}
-                      className="text-left text-sm rounded-lg border bg-card hover:bg-accent px-3 py-2.5 flex gap-2 items-start"
-                    >
-                      <Sparkles className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-                      <span>{s}</span>
-                    </button>
-                  ))}
-                </div>
+                {agentContext && (
+                  <div className="grid sm:grid-cols-2 gap-2 w-full max-w-xl mt-4">
+                    {SUGGESTIONS.map((s) => (
+                      <button
+                        key={s}
+                        onClick={() => sendMessage({ text: s })}
+                        className="text-left text-sm rounded-lg border bg-card hover:bg-accent px-3 py-2.5 flex gap-2 items-start"
+                      >
+                        <Sparkles className="h-4 w-4 text-[#f4725c] shrink-0 mt-0.5" />
+                        <span>{s}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              messages.map((m) => (
-                <Message key={m.id} from={m.role}>
-                  <MessageContent>
-                    {m.parts.map((part, i) =>
-                      part.type === "text" ? (
-                        <MessageResponse key={i}>{part.text}</MessageResponse>
-                      ) : null,
-                    )}
-                  </MessageContent>
-                </Message>
-              ))
+              messages.map((m) => {
+                const text = m.parts
+                  .filter((p) => p.type === "text")
+                  .map((p) => p.text)
+                  .join("");
+                return (
+                  <Message key={m.id} from={m.role}>
+                    <MessageContent>
+                      {m.role === "assistant" ? (
+                        <AgentMessage text={text} />
+                      ) : (
+                        <span className="text-sm">{text}</span>
+                      )}
+                    </MessageContent>
+                  </Message>
+                );
+              })
             )}
             {status === "submitted" && (
               <Message from="assistant">
                 <MessageContent>
-                  <Shimmer>Pensando…</Shimmer>
+                  <Shimmer>Analisando dados…</Shimmer>
                 </MessageContent>
               </Message>
             )}
@@ -247,7 +281,7 @@ function ChatThreadPage() {
             <PromptInput onSubmit={handleSubmit}>
               <PromptInputTextarea
                 ref={textareaRef}
-                placeholder="Pergunte sobre vendas, clientes, produtos…"
+                placeholder="Pergunte sobre vendas, produtos, regiões, clientes…"
                 disabled={isLoading}
               />
               <PromptInputFooter className="justify-end">
