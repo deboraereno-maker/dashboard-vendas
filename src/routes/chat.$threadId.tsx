@@ -54,6 +54,7 @@ function ChatThreadPage() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [agentContext, setAgentContext] = useState<string | undefined>(undefined);
+  const agentContextRef = useRef<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Load dataset context once on mount
@@ -62,7 +63,9 @@ function ChatThreadPage() {
       .then((dataset) => {
         if (dataset) {
           const filters = defaultFilters(dataset);
-          setAgentContext(buildAgentContext(dataset, filters));
+          const ctx = buildAgentContext(dataset, filters);
+          agentContextRef.current = ctx;
+          setAgentContext(ctx);
         }
       })
       .catch(() => { /* no dataset loaded yet */ });
@@ -94,11 +97,13 @@ function ChatThreadPage() {
     () =>
       new DefaultChatTransport({
         api: "/api/chat",
-        prepareSendBody(body) {
-          return { ...body, context: agentContext };
+        prepareSendMessagesRequest({ id, messages, trigger, messageId, body }) {
+          return {
+            body: { ...body, id, messages, trigger, messageId, context: agentContextRef.current },
+          };
         },
       }),
-    [agentContext],
+    [],
   );
 
   const { messages, sendMessage, status, setMessages } = useChat({
